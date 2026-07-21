@@ -2,11 +2,15 @@
 
 namespace App\Console\Commands;
 
+use App\Exceptions\WhatsAppCloudApiException;
 use App\Models\User;
+use App\Models\WhatsAppAccount;
 use App\Services\SettingsService;
+use App\Services\WhatsAppCloudApiService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\password;
@@ -98,17 +102,48 @@ class AppInstallCommand extends Command
         $this->components->info("Admin user [{$admin->email}] ready. They will be prompted to set up an authenticator app on first login (2FA is required for this panel).");
 
         if (confirm('Connect a WhatsApp Cloud API account now?', default: false)) {
-            $this->components->warn(
-                'WhatsApp Cloud API credential setup is not available yet — it ships with Module 2 '
-                . '(the WhatsAppCloudApiService and whatsapp_accounts table). Re-run this command, '
-                . 'or use the in-panel WhatsApp settings page, once that module is built.'
-            );
+            $this->connectWhatsAppAccount();
         }
 
         Artisan::call('optimize:clear');
 
-        $this->components->info('Installation complete. Sign in at ' . rtrim(config('app.url'), '/') . '/app');
+        $this->components->info('Installation complete. Sign in at '.rtrim(config('app.url'), '/').'/app');
 
         return self::SUCCESS;
+    }
+
+    protected function connectWhatsAppAccount(): void
+    {
+        $this->components->info('WhatsApp Cloud API');
+
+        $phoneNumberId = text(label: 'Phone number ID', required: true);
+        $wabaId = text(label: 'WhatsApp Business Account ID', required: true);
+        $accessToken = password(label: 'Permanent access token', required: true);
+        $appSecret = password(label: 'App secret', required: true);
+        $webhookVerifyToken = text(
+            label: 'Webhook verify token',
+            default: config('services.whatsapp.webhook_verify_token') ?: Str::random(32),
+            required: true,
+        );
+
+        $account = WhatsAppAccount::create([
+            'phone_number_id' => $phoneNumberId,
+            'waba_id' => $wabaId,
+            'access_token' => $accessToken,
+            'app_secret' => $appSecret,
+            'webhook_verify_token' => $webhookVerifyToken,
+            'is_active' => true,
+        ]);
+
+        try {
+            WhatsAppCloudApiService::for($account)->syncPhoneNumber();
+
+            $this->components->info("WhatsApp account [{$account->fresh()->display_phone_number}] connected and verified.");
+        } catch (WhatsAppCloudApiException $e) {
+            $account->delete();
+
+            $this->components->error("Could not verify WhatsApp credentials: {$e->getMessage()}");
+            $this->components->warn('You can re-run `php artisan app:install` to try again, or configure it later.');
+        }
     }
 }

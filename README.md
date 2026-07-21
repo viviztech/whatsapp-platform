@@ -13,8 +13,9 @@ This repository is being built module by module. Completed so far:
 - i18n scaffolding: English + Tamil, switchable per user
 - `tenant_id` groundwork on `users` for a future multi-tenant evolution (inert in v1 — see `App\Models\Concerns\BelongsToTenant`)
 - Docker/Coolify deployment config
+- WhatsApp Cloud API service (`App\Services\WhatsAppCloudApiService`) + webhook ingestion (signature-verified, queued processing of inbound messages and status updates) — backend only, no admin UI yet
 
-Not yet built (tracked in the project plan): WhatsApp Cloud API service + webhook ingestion, contacts/opt-out engine, templates, broadcast campaigns, team inbox, auto-replies, compliance engine, dashboard/reports. The Meta app configuration checklist and webhook/token runbook below will be filled in once the Cloud API module lands.
+Not yet built (tracked in the project plan): a Filament admin UI for WhatsApp accounts, contacts/opt-out engine, templates, broadcast campaigns, team inbox, auto-replies, compliance engine, dashboard/reports.
 
 ## Local setup
 
@@ -39,7 +40,7 @@ npm install && npm run build
 php artisan app:install
 ```
 
-`app:install` is interactive (branding prompts, admin user, and — once Module 2 ships — WhatsApp Cloud API credential validation). It requires a real terminal (it uses Laravel Prompts); running it through a non-interactive pipe will hang.
+`app:install` is interactive (branding prompts, admin user, and optionally a WhatsApp Cloud API account — phone number ID, WABA ID, access token, app secret, webhook verify token — validated live against the Graph API before it's saved). It requires a real terminal (it uses Laravel Prompts); running it through a non-interactive pipe will hang.
 
 Serve the app:
 
@@ -85,8 +86,20 @@ Deploying on Coolify:
 
 ## Meta app configuration checklist
 
-_To be completed alongside Module 2 (Cloud API service + webhook ingestion)._
+1. Create/select a Meta App at [developers.facebook.com](https://developers.facebook.com) and add the **WhatsApp** product.
+2. Under WhatsApp → **Configuration**, set:
+   - **Callback URL**: `{APP_URL}/api/webhooks/whatsapp`
+   - **Verify token**: the value you enter as "Webhook verify token" during `app:install` for that account (or `WHATSAPP_WEBHOOK_VERIFY_TOKEN` in `.env`, used as a global fallback before any account exists).
+3. Subscribe the app to the **`messages`** webhook field — this single field covers both inbound messages and outbound delivery/read/failure status updates in the current Graph API.
+4. The access token used needs the `whatsapp_business_messaging` and `whatsapp_business_management` permissions.
+5. Note the App Secret (Settings → Basic) — this is what's entered as "App secret" per account.
+6. Add the phone number to the WhatsApp Business Account (WABA) and note its **phone number ID** and the **WABA ID** — both are required by `app:install`.
 
 ## Webhook / token runbook
 
-_To be completed alongside Module 2 (Cloud API service + webhook ingestion)._
+- **Endpoint**: `GET`/`POST /api/webhooks/whatsapp` (`App\Http\Controllers\WhatsAppWebhookController`), registered in `routes/api.php` — no CSRF token required (it's under Laravel's `api` middleware group).
+- **Verify-token resolution** (GET handshake): checked against `WHATSAPP_WEBHOOK_VERIFY_TOKEN` (global fallback, used for first-time setup) first, then against every active `WhatsAppAccount.webhook_verify_token`. A match returns `hub.challenge`; anything else returns 403.
+- **Signature verification** (POST): the `X-Hub-Signature-256` header is an HMAC-SHA256 of the raw request body. It's checked (`App\Support\WhatsAppSignatureVerifier`) against the `app_secret` of the `WhatsAppAccount` resolved from the payload's `phone_number_id`, falling back to `WHATSAPP_APP_SECRET` if no account matches.
+- **On invalid signature**: the request is logged to `whatsapp_webhook_logs` with `signature_valid=false` for forensic review, but no processing job is dispatched — and the endpoint still returns 200, so Meta won't retry-storm a permanently misconfigured secret.
+- **On valid signature**: a `whatsapp_webhook_logs` row is written and `App\Jobs\ProcessWhatsAppWebhook` is dispatched onto the `webhooks` queue. It upserts `WhatsAppMessage` rows keyed by `wamid` (idempotent against Meta's redelivery-on-timeout behavior) and applies status updates (`sent`/`delivered`/`read`/`failed`) with a rank guard so an out-of-order status can't regress a message backwards. Processing failures are recorded on the log row's `processing_error` and surface as a normal failed job in Horizon.
+- **Rotating credentials**: update the relevant `WhatsAppAccount` row's `access_token`/`app_secret`/`webhook_verify_token` (stored encrypted at rest) — no code change or redeploy needed.

@@ -1,0 +1,97 @@
+<?php
+
+use App\Exceptions\WhatsAppCloudApiException;
+use App\Models\WhatsAppAccount;
+use App\Models\WhatsAppMessage;
+use App\Services\WhatsAppCloudApiService;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Http;
+
+test('sendText posts a text message and records it', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake([
+        '*/messages' => Http::response([
+            'messaging_product' => 'whatsapp',
+            'messages' => [['id' => 'wamid.SENT1']],
+        ]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
+
+    expect($message->wamid)->toBe('wamid.SENT1');
+    expect($message->direction)->toBe(WhatsAppMessage::DIRECTION_OUTBOUND);
+    expect($message->body)->toBe('Hi there');
+    expect($message->whatsapp_account_id)->toBe($account->id);
+
+    Http::assertSent(function (Request $request) use ($account) {
+        return str_contains($request->url(), $account->phone_number_id.'/messages')
+            && $request['type'] === 'text'
+            && $request['text']['body'] === 'Hi there'
+            && $request->hasHeader('Authorization', 'Bearer '.$account->access_token);
+    });
+});
+
+test('sendTemplate posts a template message and records the template name', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake([
+        '*/messages' => Http::response([
+            'messages' => [['id' => 'wamid.SENT2']],
+        ]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendTemplate('15551234567', 'order_confirmation', 'en_US');
+
+    expect($message->type)->toBe('template');
+    expect($message->template_name)->toBe('order_confirmation');
+
+    Http::assertSent(fn (Request $request) => $request['template']['name'] === 'order_confirmation'
+        && $request['template']['language']['code'] === 'en_US');
+});
+
+test('a Graph API error response throws WhatsAppCloudApiException', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake([
+        '*/messages' => Http::response([
+            'error' => ['message' => 'Invalid parameter', 'code' => 100],
+        ], 400),
+    ]);
+
+    expect(fn () => WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi'))
+        ->toThrow(WhatsAppCloudApiException::class);
+});
+
+test('syncPhoneNumber updates account fields from the Graph API', function () {
+    $account = WhatsAppAccount::factory()->create(['quality_rating' => null, 'messaging_tier' => null]);
+
+    Http::fake([
+        '*' => Http::response([
+            'display_phone_number' => '+1 555-123-4567',
+            'quality_rating' => 'GREEN',
+            'messaging_tier' => 'TIER_10K',
+        ]),
+    ]);
+
+    $updated = WhatsAppCloudApiService::for($account)->syncPhoneNumber();
+
+    expect($updated->quality_rating)->toBe('GREEN');
+    expect($updated->messaging_tier)->toBe('TIER_10K');
+    expect($updated->display_phone_number)->toBe('+1 555-123-4567');
+    expect($updated->last_synced_at)->not->toBeNull();
+});
+
+test('markAsRead posts a read receipt', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake([
+        '*/messages' => Http::response(['success' => true]),
+    ]);
+
+    $result = WhatsAppCloudApiService::for($account)->markAsRead('wamid.IN1');
+
+    expect($result)->toBeTrue();
+
+    Http::assertSent(fn (Request $request) => $request['status'] === 'read' && $request['message_id'] === 'wamid.IN1');
+});
