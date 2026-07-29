@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Events\WhatsAppMessageUpdated;
+use App\Models\AutoReplyRule;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
@@ -84,6 +85,14 @@ class ProcessWhatsAppWebhook implements ShouldQueue
             );
 
             event(new WhatsAppMessageUpdated($whatsAppMessage));
+
+            if ($account && $contact && $type === 'text' && ! $contact->isOptedOut()) {
+                $matchedRule = AutoReplyRule::findMatch($account, $contact, data_get($content, 'body', ''));
+
+                if ($matchedRule) {
+                    SendAutoReply::dispatch($contact->id, $matchedRule->id)->onQueue('default');
+                }
+            }
         }
     }
 

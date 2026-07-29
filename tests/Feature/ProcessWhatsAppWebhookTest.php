@@ -2,11 +2,14 @@
 
 use App\Events\WhatsAppMessageUpdated;
 use App\Jobs\ProcessWhatsAppWebhook;
+use App\Jobs\SendAutoReply;
+use App\Models\AutoReplyRule;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Models\WhatsAppWebhookLog;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
 
 function templateStatusPayload(string $wabaId, string $name, string $language, string $event, ?string $reason = null): array
@@ -331,6 +334,74 @@ test('an out-of-order status that is a no-op does not dispatch WhatsAppMessageUp
     (new ProcessWhatsAppWebhook($log->id))->handle();
 
     Event::assertNotDispatched(WhatsAppMessageUpdated::class);
+});
+
+test('an inbound message from a brand-new contact dispatches SendAutoReply for an active welcome rule', function () {
+    Bus::fake();
+
+    $account = WhatsAppAccount::factory()->create();
+    $welcome = AutoReplyRule::factory()->welcome()->create(['whatsapp_account_id' => $account->id]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15559990000'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15559990000')->first();
+
+    Bus::assertDispatched(SendAutoReply::class, fn (SendAutoReply $job) => $job->contactId === $contact->id && $job->ruleId === $welcome->id);
+});
+
+test('an inbound message matching an active keyword rule dispatches SendAutoReply for that rule', function () {
+    Bus::fake();
+
+    $account = WhatsAppAccount::factory()->create();
+    $contact = Contact::factory()->create(['whatsapp_account_id' => $account->id, 'wa_id' => '15551112222']);
+    $rule = AutoReplyRule::factory()->create(['whatsapp_account_id' => $account->id, 'keywords' => ['hours']]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15551112222', body: 'what are your hours?'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Bus::assertDispatched(SendAutoReply::class, fn (SendAutoReply $job) => $job->contactId === $contact->id && $job->ruleId === $rule->id);
+});
+
+test('a message that also opts the contact out does not dispatch an auto-reply', function () {
+    Bus::fake();
+
+    $account = WhatsAppAccount::factory()->create();
+    AutoReplyRule::factory()->welcome()->create(['whatsapp_account_id' => $account->id]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15559990001', body: 'STOP'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Bus::assertNotDispatched(SendAutoReply::class);
+});
+
+test('a message matching no rule does not dispatch an auto-reply', function () {
+    Bus::fake();
+
+    $account = WhatsAppAccount::factory()->create();
+    $contact = Contact::factory()->create(['whatsapp_account_id' => $account->id, 'wa_id' => '15553334444']);
+    AutoReplyRule::factory()->create(['whatsapp_account_id' => $account->id, 'keywords' => ['hours']]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15553334444', body: 'completely unrelated message'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Bus::assertNotDispatched(SendAutoReply::class);
 });
 
 test('a malformed payload records a processing error', function () {

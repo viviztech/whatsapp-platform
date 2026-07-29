@@ -64,4 +64,9 @@ class WhatsAppAccount extends Model
     {
         return $this->hasMany(MessageTemplate::class, 'whatsapp_account_id');
     }
+
+    public function autoReplyRules(): HasMany
+    {
+        return $this->hasMany(AutoReplyRule::class, 'whatsapp_account_id');
+    }
 }
