@@ -2,6 +2,15 @@ x-app-image: &app-image
   build:
     context: .
     dockerfile: Dockerfile
+    args:
+      # Baked into the compiled JS at image-build time — the browser's Reverb
+      # connection details, which are necessarily different from the internal
+      # REVERB_HOST/PORT/SCHEME below (a browser can't reach the `reverb`
+      # service name). See REVERB_PUBLIC_* in .env.example.
+      VITE_REVERB_APP_KEY: ${REVERB_APP_KEY}
+      VITE_REVERB_HOST: ${REVERB_PUBLIC_HOST}
+      VITE_REVERB_PORT: ${REVERB_PUBLIC_PORT}
+      VITE_REVERB_SCHEME: ${REVERB_PUBLIC_SCHEME}
   image: whatsapp-platform:latest
   env_file: .env
   environment:
@@ -13,6 +22,12 @@ x-app-image: &app-image
     REDIS_PORT: 6379
     QUEUE_CONNECTION: redis
     CACHE_STORE: redis
+    # Server-side (PHP -> Reverb) broadcasting, over the internal docker
+    # network — distinct from the browser-facing VITE_REVERB_* build args
+    # above, which point at the public host/port/scheme instead.
+    REVERB_HOST: reverb
+    REVERB_PORT: 8080
+    REVERB_SCHEME: http
   volumes:
     - storage_data:/var/www/html/storage
   depends_on:

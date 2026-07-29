@@ -8,6 +8,19 @@ RUN composer install --no-dev --no-interaction --no-progress --no-scripts --pref
 
 FROM node:22-alpine AS assets
 WORKDIR /app
+# Vite inlines VITE_*-prefixed env vars into the compiled JS at build time, not
+# runtime — Coolify env vars set on the running container never reach this
+# stage, so the browser-facing Reverb connection details must be passed in
+# here explicitly. See docker-compose.yml's build.args and README's Coolify
+# deployment section.
+ARG VITE_REVERB_APP_KEY
+ARG VITE_REVERB_HOST
+ARG VITE_REVERB_PORT
+ARG VITE_REVERB_SCHEME
+ENV VITE_REVERB_APP_KEY=$VITE_REVERB_APP_KEY \
+    VITE_REVERB_HOST=$VITE_REVERB_HOST \
+    VITE_REVERB_PORT=$VITE_REVERB_PORT \
+    VITE_REVERB_SCHEME=$VITE_REVERB_SCHEME
 COPY package.json package-lock.json* ./
 RUN npm ci
 COPY resources/ resources/
