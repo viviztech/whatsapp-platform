@@ -1,5 +1,6 @@
 <?php
 
+use App\Events\WhatsAppMessageUpdated;
 use App\Exceptions\ContactOptedOutException;
 use App\Exceptions\WhatsAppCloudApiException;
 use App\Models\Contact;
@@ -8,6 +9,7 @@ use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Services\WhatsAppCloudApiService;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 
 test('sendText posts a text message and records it', function () {
@@ -132,6 +134,28 @@ test('sendText succeeds for a contact with no opt-out record', function () {
     $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
 
     expect($message->wamid)->toBe('wamid.SENT3');
+});
+
+test('recordOutboundMessage links the contact, touches last_message_at, and dispatches WhatsAppMessageUpdated', function () {
+    Event::fake([WhatsAppMessageUpdated::class]);
+
+    $account = WhatsAppAccount::factory()->create();
+    $contact = Contact::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+        'last_message_at' => null,
+    ]);
+
+    Http::fake([
+        '*/messages' => Http::response(['messages' => [['id' => 'wamid.SENT4']]]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
+
+    expect($message->contact_id)->toBe($contact->id);
+    expect($contact->fresh()->last_message_at)->not->toBeNull();
+
+    Event::assertDispatched(WhatsAppMessageUpdated::class, fn (WhatsAppMessageUpdated $event) => $event->message->id === $message->id);
 });
 
 test('markAsRead posts a read receipt', function () {

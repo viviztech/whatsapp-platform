@@ -1,11 +1,13 @@
 <?php
 
+use App\Events\WhatsAppMessageUpdated;
 use App\Jobs\ProcessWhatsAppWebhook;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Models\WhatsAppWebhookLog;
+use Illuminate\Support\Facades\Event;
 
 function templateStatusPayload(string $wabaId, string $name, string $language, string $event, ?string $reason = null): array
 {
@@ -261,6 +263,74 @@ test('a rejected template status update stores the rejection reason', function (
     $template->refresh();
     expect($template->status)->toBe('REJECTED');
     expect($template->rejected_reason)->toBe('Contains promotional content');
+});
+
+test('an inbound message is linked to its Contact and touches last_message_at', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15559876543', name: 'Jane Doe'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15559876543')->first();
+    $message = WhatsAppMessage::where('wamid', 'wamid.INBOUND1')->first();
+
+    expect($message->contact_id)->toBe($contact->id);
+    expect($contact->last_message_at)->not->toBeNull();
+});
+
+test('an inbound message dispatches WhatsAppMessageUpdated', function () {
+    Event::fake([WhatsAppMessageUpdated::class]);
+
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Event::assertDispatched(WhatsAppMessageUpdated::class, fn (WhatsAppMessageUpdated $event) => $event->message->wamid === 'wamid.INBOUND1');
+});
+
+test('a status update dispatches WhatsAppMessageUpdated', function () {
+    Event::fake([WhatsAppMessageUpdated::class]);
+
+    $account = WhatsAppAccount::factory()->create();
+    $message = WhatsAppMessage::factory()->for($account, 'whatsAppAccount')->create([
+        'wamid' => 'wamid.OUT3',
+        'status' => WhatsAppMessage::STATUS_SENT,
+    ]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => statusPayload($account->phone_number_id, 'wamid.OUT3', 'delivered'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Event::assertDispatched(WhatsAppMessageUpdated::class, fn (WhatsAppMessageUpdated $event) => $event->message->id === $message->id);
+});
+
+test('an out-of-order status that is a no-op does not dispatch WhatsAppMessageUpdated', function () {
+    Event::fake([WhatsAppMessageUpdated::class]);
+
+    $account = WhatsAppAccount::factory()->create();
+    WhatsAppMessage::factory()->for($account, 'whatsAppAccount')->create([
+        'wamid' => 'wamid.OUT4',
+        'status' => WhatsAppMessage::STATUS_READ,
+    ]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => statusPayload($account->phone_number_id, 'wamid.OUT4', 'delivered'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    Event::assertNotDispatched(WhatsAppMessageUpdated::class);
 });
 
 test('a malformed payload records a processing error', function () {

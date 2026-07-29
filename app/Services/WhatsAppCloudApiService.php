@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Events\WhatsAppMessageUpdated;
 use App\Exceptions\ContactOptedOutException;
 use App\Exceptions\TemplateNotApprovedException;
 use App\Exceptions\WhatsAppCloudApiException;
@@ -59,10 +60,7 @@ class WhatsAppCloudApiService
 
         $this->throwIfFailed($response, 'sendTemplate');
 
-        $message = $this->recordOutboundMessage($response, $to, 'template', null);
-        $message->update(['template_name' => $name]);
-
-        return $message;
+        return $this->recordOutboundMessage($response, $to, 'template', null, $name);
     }
 
     public function markAsRead(string $wamid): bool
@@ -145,14 +143,17 @@ class WhatsAppCloudApiService
 
     protected function assertNotOptedOut(string $to): void
     {
-        $contact = Contact::query()
+        if ($this->resolveContact($to)?->isOptedOut()) {
+            throw ContactOptedOutException::fromContact($to);
+        }
+    }
+
+    protected function resolveContact(string $to): ?Contact
+    {
+        return Contact::query()
             ->where('whatsapp_account_id', $this->account->id)
             ->where('wa_id', $to)
             ->first();
-
-        if ($contact?->isOptedOut()) {
-            throw ContactOptedOutException::fromContact($to);
-        }
     }
 
     protected function assertTemplateApproved(string $name, string $languageCode): void
@@ -172,22 +173,31 @@ class WhatsAppCloudApiService
         }
     }
 
-    protected function recordOutboundMessage(Response $response, string $to, string $type, ?string $body): WhatsAppMessage
+    protected function recordOutboundMessage(Response $response, string $to, string $type, ?string $body, ?string $templateName = null): WhatsAppMessage
     {
         $data = $response->json();
         $wamid = $data['messages'][0]['id'] ?? null;
+        $contact = $this->resolveContact($to);
 
-        return $this->account->messages()->create([
+        $message = $this->account->messages()->create([
             'tenant_id' => $this->account->tenant_id,
+            'contact_id' => $contact?->id,
             'wamid' => $wamid,
             'direction' => WhatsAppMessage::DIRECTION_OUTBOUND,
             'wa_id' => $to,
             'type' => $type,
             'status' => WhatsAppMessage::STATUS_SENT,
+            'template_name' => $templateName,
             'body' => $body,
             'sent_at' => now(),
             'raw_payload' => $data,
         ]);
+
+        $contact?->update(['last_message_at' => now()]);
+
+        event(new WhatsAppMessageUpdated($message));
+
+        return $message;
     }
 
     protected function client()

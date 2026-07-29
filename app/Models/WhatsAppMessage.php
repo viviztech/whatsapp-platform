@@ -41,6 +41,7 @@ class WhatsAppMessage extends Model
     protected $fillable = [
         'tenant_id',
         'whatsapp_account_id',
+        'contact_id',
         'wamid',
         'direction',
         'wa_id',
@@ -73,5 +74,10 @@ class WhatsAppMessage extends Model
     public function whatsAppAccount(): BelongsTo
     {
         return $this->belongsTo(WhatsAppAccount::class, 'whatsapp_account_id');
+    }
+
+    public function contact(): BelongsTo
+    {
+        return $this->belongsTo(Contact::class);
     }
 }

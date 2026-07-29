@@ -2,6 +2,7 @@
 
 namespace App\Jobs;
 
+use App\Events\WhatsAppMessageUpdated;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
@@ -62,15 +63,16 @@ class ProcessWhatsAppWebhook implements ShouldQueue
             $type = $message['type'] ?? 'unknown';
             $content = data_get($message, $type, []);
 
-            if ($account && ($waId = $message['from'] ?? null)) {
-                $this->upsertContact($account, $waId, $value, $type, $content);
-            }
+            $contact = ($account && ($waId = $message['from'] ?? null))
+                ? $this->upsertContact($account, $waId, $value, $type, $content)
+                : null;
 
-            WhatsAppMessage::query()->updateOrCreate(
+            $whatsAppMessage = WhatsAppMessage::query()->updateOrCreate(
                 ['wamid' => $message['id']],
                 [
                     'tenant_id' => $account?->tenant_id,
                     'whatsapp_account_id' => $account?->id,
+                    'contact_id' => $contact?->id,
                     'direction' => WhatsAppMessage::DIRECTION_INBOUND,
                     'wa_id' => $message['from'] ?? null,
                     'type' => $type,
@@ -80,22 +82,26 @@ class ProcessWhatsAppWebhook implements ShouldQueue
                     'raw_payload' => $message,
                 ],
             );
+
+            event(new WhatsAppMessageUpdated($whatsAppMessage));
         }
     }
 
-    protected function upsertContact(WhatsAppAccount $account, string $waId, array $value, string $type, array $content): void
+    protected function upsertContact(WhatsAppAccount $account, string $waId, array $value, string $type, array $content): Contact
     {
         $matchedContact = collect(data_get($value, 'contacts', []))->firstWhere('wa_id', $waId);
         $profileName = data_get($matchedContact, 'profile.name');
 
         $contact = Contact::query()->updateOrCreate(
             ['whatsapp_account_id' => $account->id, 'wa_id' => $waId],
-            array_filter(['name' => $profileName], fn ($attributeValue) => $attributeValue !== null),
+            array_filter(['name' => $profileName], fn ($attributeValue) => $attributeValue !== null) + ['last_message_at' => now()],
         );
 
         if ($type === 'text' && Contact::matchesOptOutKeyword(data_get($content, 'body', ''))) {
             $contact->optOut('keyword');
         }
+
+        return $contact;
     }
 
     protected function processTemplateStatusUpdate(array $value, ?string $wabaId): void
@@ -173,6 +179,8 @@ class ProcessWhatsAppWebhook implements ShouldQueue
             }
 
             $message->update($attributes);
+
+            event(new WhatsAppMessageUpdated($message));
         }
     }
 }
