@@ -3,6 +3,7 @@
 namespace App\Filament\Pages;
 
 use App\Exceptions\ContactOptedOutException;
+use App\Exceptions\SessionWindowExpiredException;
 use App\Models\Contact;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
@@ -131,7 +132,7 @@ class Inbox extends Page
                 ->title('Reply sent')
                 ->success()
                 ->send();
-        } catch (ContactOptedOutException $e) {
+        } catch (ContactOptedOutException|SessionWindowExpiredException $e) {
             Notification::make()
                 ->title('Could not send reply')
                 ->body($e->getMessage())

@@ -23,6 +23,7 @@ class ContactFactory extends Factory
             'whatsapp_account_id' => WhatsAppAccount::factory(),
             'wa_id' => fake()->numerify('91##########'),
             'name' => fake()->name(),
+            'last_inbound_at' => now(),
             'opted_out_at' => null,
             'opt_out_source' => null,
         ];

@@ -2,6 +2,7 @@
 
 use App\Events\WhatsAppMessageUpdated;
 use App\Exceptions\ContactOptedOutException;
+use App\Exceptions\SessionWindowExpiredException;
 use App\Exceptions\WhatsAppCloudApiException;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
@@ -14,6 +15,7 @@ use Illuminate\Support\Facades\Http;
 
 test('sendText posts a text message and records it', function () {
     $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create(['whatsapp_account_id' => $account->id, 'wa_id' => '15551234567']);
 
     Http::fake([
         '*/messages' => Http::response([
@@ -62,6 +64,7 @@ test('sendTemplate posts a template message and records the template name', func
 
 test('a Graph API error response throws WhatsAppCloudApiException', function () {
     $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create(['whatsapp_account_id' => $account->id, 'wa_id' => '15551234567']);
 
     Http::fake([
         '*/messages' => Http::response([
@@ -126,6 +129,7 @@ test('sendTemplate refuses to send to an opted-out contact', function () {
 
 test('sendText succeeds for a contact with no opt-out record', function () {
     $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create(['whatsapp_account_id' => $account->id, 'wa_id' => '15551234567']);
 
     Http::fake([
         '*/messages' => Http::response(['messages' => [['id' => 'wamid.SENT3']]]),
@@ -134,6 +138,72 @@ test('sendText succeeds for a contact with no opt-out record', function () {
     $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
 
     expect($message->wamid)->toBe('wamid.SENT3');
+});
+
+test('sendText throws SessionWindowExpiredException when no contact has ever messaged in', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake();
+
+    expect(fn () => WhatsAppCloudApiService::for($account)->sendText('15559998888', 'Hi'))
+        ->toThrow(SessionWindowExpiredException::class);
+
+    Http::assertNothingSent();
+});
+
+test('sendText throws SessionWindowExpiredException when the last inbound message was more than 24 hours ago', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+        'last_inbound_at' => now()->subHours(25),
+    ]);
+
+    Http::fake();
+
+    expect(fn () => WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi'))
+        ->toThrow(SessionWindowExpiredException::class);
+
+    Http::assertNothingSent();
+});
+
+test('sendText succeeds when the last inbound message was within 24 hours', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+        'last_inbound_at' => now()->subHours(23),
+    ]);
+
+    Http::fake([
+        '*/messages' => Http::response(['messages' => [['id' => 'wamid.SENT5']]]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
+
+    expect($message->wamid)->toBe('wamid.SENT5');
+});
+
+test('sendTemplate is unaffected by the session window regardless of last_inbound_at', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+        'last_inbound_at' => null,
+    ]);
+    MessageTemplate::factory()->approved()->create([
+        'whatsapp_account_id' => $account->id,
+        'name' => 'order_confirmation',
+        'language' => 'en_US',
+    ]);
+
+    Http::fake([
+        '*/messages' => Http::response(['messages' => [['id' => 'wamid.SENT6']]]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendTemplate('15551234567', 'order_confirmation', 'en_US');
+
+    expect($message->wamid)->toBe('wamid.SENT6');
 });
 
 test('recordOutboundMessage links the contact, touches last_message_at, and dispatches WhatsAppMessageUpdated', function () {

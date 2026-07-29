@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Events\WhatsAppMessageUpdated;
 use App\Exceptions\ContactOptedOutException;
+use App\Exceptions\SessionWindowExpiredException;
 use App\Exceptions\TemplateNotApprovedException;
 use App\Exceptions\WhatsAppCloudApiException;
 use App\Models\Contact;
@@ -26,6 +27,7 @@ class WhatsAppCloudApiService
     public function sendText(string $to, string $body, bool $previewUrl = false): WhatsAppMessage
     {
         $this->assertNotOptedOut($to);
+        $this->assertWithinSessionWindow($to);
 
         $response = $this->client()->post($this->endpoint('messages'), [
             'messaging_product' => 'whatsapp',
@@ -154,6 +156,15 @@ class WhatsAppCloudApiService
             ->where('whatsapp_account_id', $this->account->id)
             ->where('wa_id', $to)
             ->first();
+    }
+
+    protected function assertWithinSessionWindow(string $to): void
+    {
+        $contact = $this->resolveContact($to);
+
+        if (! $contact?->last_inbound_at || $contact->last_inbound_at->lt(now()->subHours(24))) {
+            throw SessionWindowExpiredException::forContact($to, $contact?->last_inbound_at);
+        }
     }
 
     protected function assertTemplateApproved(string $name, string $languageCode): void

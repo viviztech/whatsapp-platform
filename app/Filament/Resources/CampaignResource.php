@@ -7,6 +7,7 @@ use App\Exceptions\TemplateNotApprovedException;
 use App\Filament\Resources\CampaignResource\Pages\CreateCampaign;
 use App\Filament\Resources\CampaignResource\Pages\EditCampaign;
 use App\Filament\Resources\CampaignResource\Pages\ListCampaigns;
+use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\MessageTemplate;
 use Filament\Actions\Action;
@@ -149,6 +150,12 @@ class CampaignResource extends Resource
                     ->action(function (Campaign $record): void {
                         try {
                             $record->launch();
+
+                            AuditLog::record(
+                                'campaign.launched',
+                                $record,
+                                "Launched campaign \"{$record->name}\" to {$record->total_recipients} recipients",
+                            );
 
                             Notification::make()
                                 ->title('Campaign launched')

@@ -26,6 +26,7 @@ class Contact extends Model
         'assigned_user_id',
         'status',
         'last_message_at',
+        'last_inbound_at',
         'opted_out_at',
         'opt_out_source',
     ];
@@ -35,6 +36,7 @@ class Contact extends Model
         return [
             'opted_out_at' => 'datetime',
             'last_message_at' => 'datetime',
+            'last_inbound_at' => 'datetime',
         ];
     }
 

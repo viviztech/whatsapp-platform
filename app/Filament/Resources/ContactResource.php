@@ -3,6 +3,7 @@
 namespace App\Filament\Resources;
 
 use App\Filament\Resources\ContactResource\Pages\ListContacts;
+use App\Models\AuditLog;
 use App\Models\Contact;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
@@ -83,6 +84,8 @@ class ContactResource extends Resource
                     ->action(function (Contact $record): void {
                         $record->optOut('manual');
 
+                        AuditLog::record('contact.opted_out', $record, "Manually opted out {$record->wa_id}");
+
                         Notification::make()
                             ->title('Contact opted out')
                             ->success()
@@ -96,6 +99,8 @@ class ContactResource extends Resource
                     ->visible(fn (Contact $record): bool => $record->isOptedOut())
                     ->action(function (Contact $record): void {
                         $record->optIn();
+
+                        AuditLog::record('contact.opted_in', $record, "Manually opted in {$record->wa_id}");
 
                         Notification::make()
                             ->title('Contact opted back in')

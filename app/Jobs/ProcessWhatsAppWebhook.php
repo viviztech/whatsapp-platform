@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Events\WhatsAppMessageUpdated;
+use App\Models\AuditLog;
 use App\Models\AutoReplyRule;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
@@ -103,11 +104,21 @@ class ProcessWhatsAppWebhook implements ShouldQueue
 
         $contact = Contact::query()->updateOrCreate(
             ['whatsapp_account_id' => $account->id, 'wa_id' => $waId],
-            array_filter(['name' => $profileName], fn ($attributeValue) => $attributeValue !== null) + ['last_message_at' => now()],
+            array_filter(['name' => $profileName], fn ($attributeValue) => $attributeValue !== null) + [
+                'last_message_at' => now(),
+                'last_inbound_at' => now(),
+            ],
         );
 
         if ($type === 'text' && Contact::matchesOptOutKeyword(data_get($content, 'body', ''))) {
             $contact->optOut('keyword');
+
+            AuditLog::record(
+                'contact.opted_out',
+                $contact,
+                "Automatically opted out {$contact->wa_id} via keyword match",
+                ['source' => 'keyword'],
+            );
         }
 
         return $contact;

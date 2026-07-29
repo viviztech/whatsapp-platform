@@ -107,3 +107,24 @@ test('sendReply to an opted-out contact fails without sending', function () {
     Http::assertNothingSent();
     expect(WhatsAppMessage::count())->toBe(0);
 });
+
+test('sendReply outside the session window fails without sending', function () {
+    $account = WhatsAppAccount::factory()->create(['is_active' => true]);
+    $contact = Contact::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+        'last_inbound_at' => now()->subHours(25),
+    ]);
+
+    Http::fake();
+
+    Livewire::test(Inbox::class)
+        ->set('accountId', $account->id)
+        ->call('selectConversation', $contact->id)
+        ->set('replyBody', 'Are you still there?')
+        ->call('sendReply')
+        ->assertNotified('Could not send reply');
+
+    Http::assertNothingSent();
+    expect(WhatsAppMessage::count())->toBe(0);
+});

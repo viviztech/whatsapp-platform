@@ -3,6 +3,7 @@
 use App\Events\WhatsAppMessageUpdated;
 use App\Jobs\ProcessWhatsAppWebhook;
 use App\Jobs\SendAutoReply;
+use App\Models\AuditLog;
 use App\Models\AutoReplyRule;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
@@ -213,6 +214,24 @@ test('opt-out keywords opt a contact out', function (string $body) {
     'UNSUBSCRIBE',
     'Opt Out',
 ]);
+
+test('a keyword-triggered opt-out is recorded in the audit log', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, body: 'STOP'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15551234567')->first();
+    $entry = AuditLog::where('action', 'contact.opted_out')->first();
+
+    expect($entry)->not->toBeNull();
+    expect($entry->user_id)->toBeNull();
+    expect($entry->subject_type)->toBe($contact->getMorphClass());
+    expect($entry->subject_id)->toBe($contact->id);
+});
 
 test('a message that merely contains a stop-like word does not opt out', function () {
     $account = WhatsAppAccount::factory()->create();

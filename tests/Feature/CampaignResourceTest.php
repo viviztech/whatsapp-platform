@@ -4,6 +4,7 @@ use App\Filament\Resources\CampaignResource;
 use App\Filament\Resources\CampaignResource\Pages\CreateCampaign;
 use App\Filament\Resources\CampaignResource\Pages\EditCampaign;
 use App\Filament\Resources\CampaignResource\Pages\ListCampaigns;
+use App\Models\AuditLog;
 use App\Models\Campaign;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
@@ -57,6 +58,23 @@ test('the launch action transitions status and creates recipients', function () 
     $campaign->refresh();
     expect($campaign->status)->toBe(Campaign::STATUS_SENDING);
     expect($campaign->total_recipients)->toBe(3);
+});
+
+test('the launch action records an audit log entry', function () {
+    Bus::fake();
+
+    $user = auth()->user();
+    $campaign = Campaign::factory()->create(['name' => 'Spring sale']);
+    Contact::factory()->count(2)->create(['whatsapp_account_id' => $campaign->whatsapp_account_id]);
+
+    Livewire::test(ListCampaigns::class)
+        ->callTableAction('launch', $campaign);
+
+    $entry = AuditLog::where('action', 'campaign.launched')->first();
+    expect($entry)->not->toBeNull();
+    expect($entry->user_id)->toBe($user->id);
+    expect($entry->subject_id)->toBe($campaign->id);
+    expect($entry->description)->toContain('Spring sale');
 });
 
 test('the launch action reports an error for an unapproved template', function () {
