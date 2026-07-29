@@ -1,6 +1,9 @@
 <?php
 
+use App\Exceptions\ContactOptedOutException;
 use App\Exceptions\WhatsAppCloudApiException;
+use App\Models\Contact;
+use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Services\WhatsAppCloudApiService;
@@ -34,6 +37,11 @@ test('sendText posts a text message and records it', function () {
 
 test('sendTemplate posts a template message and records the template name', function () {
     $account = WhatsAppAccount::factory()->create();
+    MessageTemplate::factory()->approved()->create([
+        'whatsapp_account_id' => $account->id,
+        'name' => 'order_confirmation',
+        'language' => 'en_US',
+    ]);
 
     Http::fake([
         '*/messages' => Http::response([
@@ -80,6 +88,50 @@ test('syncPhoneNumber updates account fields from the Graph API', function () {
     expect($updated->messaging_tier)->toBe('TIER_10K');
     expect($updated->display_phone_number)->toBe('+1 555-123-4567');
     expect($updated->last_synced_at)->not->toBeNull();
+});
+
+test('sendText refuses to send to an opted-out contact', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->optedOut()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+    ]);
+
+    Http::fake();
+
+    expect(fn () => WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi'))
+        ->toThrow(ContactOptedOutException::class);
+
+    Http::assertNothingSent();
+    expect(WhatsAppMessage::count())->toBe(0);
+});
+
+test('sendTemplate refuses to send to an opted-out contact', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->optedOut()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15551234567',
+    ]);
+
+    Http::fake();
+
+    expect(fn () => WhatsAppCloudApiService::for($account)->sendTemplate('15551234567', 'order_confirmation', 'en_US'))
+        ->toThrow(ContactOptedOutException::class);
+
+    Http::assertNothingSent();
+    expect(WhatsAppMessage::count())->toBe(0);
+});
+
+test('sendText succeeds for a contact with no opt-out record', function () {
+    $account = WhatsAppAccount::factory()->create();
+
+    Http::fake([
+        '*/messages' => Http::response(['messages' => [['id' => 'wamid.SENT3']]]),
+    ]);
+
+    $message = WhatsAppCloudApiService::for($account)->sendText('15551234567', 'Hi there');
+
+    expect($message->wamid)->toBe('wamid.SENT3');
 });
 
 test('markAsRead posts a read receipt', function () {

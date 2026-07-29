@@ -2,6 +2,8 @@
 
 namespace App\Jobs;
 
+use App\Models\Contact;
+use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Models\WhatsAppWebhookLog;
@@ -25,8 +27,16 @@ class ProcessWhatsAppWebhook implements ShouldQueue
 
         try {
             foreach (data_get($log->payload, 'entry', []) as $entry) {
+                $wabaId = data_get($entry, 'id');
+
                 foreach (data_get($entry, 'changes', []) as $change) {
                     $value = data_get($change, 'value', []);
+
+                    if (data_get($change, 'field') === 'message_template_status_update') {
+                        $this->processTemplateStatusUpdate($value, $wabaId);
+
+                        continue;
+                    }
 
                     $phoneNumberId = data_get($value, 'metadata.phone_number_id');
                     $account = $phoneNumberId
@@ -52,6 +62,10 @@ class ProcessWhatsAppWebhook implements ShouldQueue
             $type = $message['type'] ?? 'unknown';
             $content = data_get($message, $type, []);
 
+            if ($account && ($waId = $message['from'] ?? null)) {
+                $this->upsertContact($account, $waId, $value, $type, $content);
+            }
+
             WhatsAppMessage::query()->updateOrCreate(
                 ['wamid' => $message['id']],
                 [
@@ -67,6 +81,53 @@ class ProcessWhatsAppWebhook implements ShouldQueue
                 ],
             );
         }
+    }
+
+    protected function upsertContact(WhatsAppAccount $account, string $waId, array $value, string $type, array $content): void
+    {
+        $matchedContact = collect(data_get($value, 'contacts', []))->firstWhere('wa_id', $waId);
+        $profileName = data_get($matchedContact, 'profile.name');
+
+        $contact = Contact::query()->updateOrCreate(
+            ['whatsapp_account_id' => $account->id, 'wa_id' => $waId],
+            array_filter(['name' => $profileName], fn ($attributeValue) => $attributeValue !== null),
+        );
+
+        if ($type === 'text' && Contact::matchesOptOutKeyword(data_get($content, 'body', ''))) {
+            $contact->optOut('keyword');
+        }
+    }
+
+    protected function processTemplateStatusUpdate(array $value, ?string $wabaId): void
+    {
+        $account = $wabaId
+            ? WhatsAppAccount::query()->where('waba_id', $wabaId)->first()
+            : null;
+
+        if (! $account) {
+            return;
+        }
+
+        $template = MessageTemplate::query()
+            ->where('whatsapp_account_id', $account->id)
+            ->where('name', data_get($value, 'message_template_name'))
+            ->where('language', data_get($value, 'message_template_language'))
+            ->first();
+
+        if (! $template) {
+            return;
+        }
+
+        $event = data_get($value, 'event');
+
+        if (! $event) {
+            return;
+        }
+
+        $template->update([
+            'status' => $event,
+            'rejected_reason' => $event === MessageTemplate::STATUS_REJECTED ? data_get($value, 'reason') : $template->rejected_reason,
+        ]);
     }
 
     protected function processStatuses(array $value): void

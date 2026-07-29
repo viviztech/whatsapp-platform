@@ -13,9 +13,13 @@ This repository is being built module by module. Completed so far:
 - i18n scaffolding: English + Tamil, switchable per user
 - `tenant_id` groundwork on `users` for a future multi-tenant evolution (inert in v1 — see `App\Models\Concerns\BelongsToTenant`)
 - Docker/Coolify deployment config
-- WhatsApp Cloud API service (`App\Services\WhatsAppCloudApiService`) + webhook ingestion (signature-verified, queued processing of inbound messages and status updates) — backend only, no admin UI yet
+- WhatsApp Cloud API service (`App\Services\WhatsAppCloudApiService`) + webhook ingestion (signature-verified, queued processing of inbound messages and status updates)
+- Filament admin UI for WhatsApp accounts (list/create/edit/delete, "Sync from Meta")
+- Contacts / opt-out engine: inbound messages upsert a `Contact` per account, keyword-based opt-out detection (STOP/UNSUBSCRIBE/etc.), enforced at the send layer (`WhatsAppCloudApiService` refuses to message an opted-out contact); a Filament resource lists/searches/filters contacts with a manual opt-out/opt-in toggle for admins
+- Message templates: submit templates to Meta for approval (`WhatsAppCloudApiService::submitTemplate()`), sync existing ones (`syncTemplates()`), approval status kept current via the `message_template_status_update` webhook field, and `sendTemplate()` refuses to send anything not locally recorded as `APPROVED`; a Filament resource submits new templates and lists them with status/rejection reason
+- Broadcast campaigns: a Filament resource to pick an account + approved template + fixed component values, launch to every opted-in contact on that account via a batched, per-recipient queue job (`broadcasts` queue) that reuses the existing opt-out/template-approval enforcement, with live status/sent/failed counters
 
-Not yet built (tracked in the project plan): a Filament admin UI for WhatsApp accounts, contacts/opt-out engine, templates, broadcast campaigns, team inbox, auto-replies, compliance engine, dashboard/reports.
+Not yet built (tracked in the project plan): team inbox, auto-replies, compliance engine, dashboard/reports.
 
 ## Local setup
 

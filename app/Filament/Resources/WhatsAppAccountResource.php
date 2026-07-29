@@ -33,6 +33,12 @@ class WhatsAppAccountResource extends Resource
 
     protected static ?string $navigationLabel = 'WhatsApp Accounts';
 
+    protected static ?string $modelLabel = 'WhatsApp account';
+
+    protected static ?string $pluralModelLabel = 'WhatsApp accounts';
+
+    protected static ?string $slug = 'whatsapp-accounts';
+
     protected static ?string $recordTitleAttribute = 'display_name';
 
     public static function form(Schema $schema): Schema

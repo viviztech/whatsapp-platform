@@ -2,10 +2,15 @@
 
 namespace App\Services;
 
+use App\Exceptions\ContactOptedOutException;
+use App\Exceptions\TemplateNotApprovedException;
 use App\Exceptions\WhatsAppCloudApiException;
+use App\Models\Contact;
+use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Http;
 
 class WhatsAppCloudApiService
@@ -19,6 +24,8 @@ class WhatsAppCloudApiService
 
     public function sendText(string $to, string $body, bool $previewUrl = false): WhatsAppMessage
     {
+        $this->assertNotOptedOut($to);
+
         $response = $this->client()->post($this->endpoint('messages'), [
             'messaging_product' => 'whatsapp',
             'to' => $to,
@@ -36,6 +43,9 @@ class WhatsAppCloudApiService
 
     public function sendTemplate(string $to, string $name, string $languageCode, array $components = []): WhatsAppMessage
     {
+        $this->assertNotOptedOut($to);
+        $this->assertTemplateApproved($name, $languageCode);
+
         $response = $this->client()->post($this->endpoint('messages'), [
             'messaging_product' => 'whatsapp',
             'to' => $to,
@@ -88,6 +98,80 @@ class WhatsAppCloudApiService
         return $this->account->fresh();
     }
 
+    public function submitTemplate(string $name, string $languageCode, string $category, array $components): MessageTemplate
+    {
+        $response = $this->client()->post($this->wabaEndpoint('message_templates'), [
+            'name' => $name,
+            'language' => $languageCode,
+            'category' => $category,
+            'components' => $components,
+        ]);
+
+        $this->throwIfFailed($response, 'submitTemplate');
+
+        $data = $response->json();
+
+        return MessageTemplate::query()->updateOrCreate(
+            ['whatsapp_account_id' => $this->account->id, 'name' => $name, 'language' => $languageCode],
+            [
+                'tenant_id' => $this->account->tenant_id,
+                'meta_template_id' => $data['id'] ?? null,
+                'category' => $data['category'] ?? $category,
+                'status' => $data['status'] ?? MessageTemplate::STATUS_PENDING,
+                'components' => $components,
+            ],
+        );
+    }
+
+    public function syncTemplates(): Collection
+    {
+        $response = $this->client()->get($this->wabaEndpoint('message_templates'));
+
+        $this->throwIfFailed($response, 'syncTemplates');
+
+        return collect($response->json('data', []))->map(function (array $template) {
+            return MessageTemplate::query()->updateOrCreate(
+                ['whatsapp_account_id' => $this->account->id, 'name' => $template['name'], 'language' => $template['language']],
+                [
+                    'tenant_id' => $this->account->tenant_id,
+                    'meta_template_id' => $template['id'] ?? null,
+                    'category' => $template['category'],
+                    'status' => $template['status'] ?? MessageTemplate::STATUS_PENDING,
+                    'components' => $template['components'] ?? [],
+                ],
+            );
+        });
+    }
+
+    protected function assertNotOptedOut(string $to): void
+    {
+        $contact = Contact::query()
+            ->where('whatsapp_account_id', $this->account->id)
+            ->where('wa_id', $to)
+            ->first();
+
+        if ($contact?->isOptedOut()) {
+            throw ContactOptedOutException::fromContact($to);
+        }
+    }
+
+    protected function assertTemplateApproved(string $name, string $languageCode): void
+    {
+        $template = MessageTemplate::query()
+            ->where('whatsapp_account_id', $this->account->id)
+            ->where('name', $name)
+            ->where('language', $languageCode)
+            ->first();
+
+        if (! $template) {
+            throw TemplateNotApprovedException::notFound($name, $languageCode);
+        }
+
+        if (! $template->isApproved()) {
+            throw TemplateNotApprovedException::notApproved($name, $languageCode, $template->status);
+        }
+    }
+
     protected function recordOutboundMessage(Response $response, string $to, string $type, ?string $body): WhatsAppMessage
     {
         $data = $response->json();
@@ -127,6 +211,11 @@ class WhatsAppCloudApiService
         $segments = array_filter([$this->account->phone_number_id, $path]);
 
         return implode('/', $segments);
+    }
+
+    protected function wabaEndpoint(string $path): string
+    {
+        return "{$this->account->waba_id}/{$path}";
     }
 
     protected function throwIfFailed(Response $response, string $context): void

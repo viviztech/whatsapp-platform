@@ -54,4 +54,14 @@ class WhatsAppAccount extends Model
     {
         return $this->hasMany(WhatsAppWebhookLog::class, 'whatsapp_account_id');
     }
+
+    public function contacts(): HasMany
+    {
+        return $this->hasMany(Contact::class, 'whatsapp_account_id');
+    }
+
+    public function messageTemplates(): HasMany
+    {
+        return $this->hasMany(MessageTemplate::class, 'whatsapp_account_id');
+    }
 }

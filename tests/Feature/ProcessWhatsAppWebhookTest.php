@@ -1,23 +1,50 @@
 <?php
 
 use App\Jobs\ProcessWhatsAppWebhook;
+use App\Models\Contact;
+use App\Models\MessageTemplate;
 use App\Models\WhatsAppAccount;
 use App\Models\WhatsAppMessage;
 use App\Models\WhatsAppWebhookLog;
 
-function inboundMessagePayload(string $phoneNumberId, string $wamid = 'wamid.INBOUND1'): array
+function templateStatusPayload(string $wabaId, string $name, string $language, string $event, ?string $reason = null): array
 {
+    return [
+        'entry' => [[
+            'id' => $wabaId,
+            'changes' => [[
+                'field' => 'message_template_status_update',
+                'value' => array_filter([
+                    'event' => $event,
+                    'message_template_id' => '123456789',
+                    'message_template_name' => $name,
+                    'message_template_language' => $language,
+                    'reason' => $reason,
+                ], fn ($value) => $value !== null),
+            ]],
+        ]],
+    ];
+}
+
+function inboundMessagePayload(
+    string $phoneNumberId,
+    string $wamid = 'wamid.INBOUND1',
+    string $body = 'Hello there',
+    string $from = '15551234567',
+    ?string $name = 'Jane Doe',
+): array {
     return [
         'entry' => [[
             'changes' => [[
                 'value' => [
                     'metadata' => ['phone_number_id' => $phoneNumberId],
+                    'contacts' => $name ? [['wa_id' => $from, 'profile' => ['name' => $name]]] : [],
                     'messages' => [[
-                        'from' => '15551234567',
+                        'from' => $from,
                         'id' => $wamid,
                         'timestamp' => '1700000000',
                         'type' => 'text',
-                        'text' => ['body' => 'Hello there'],
+                        'text' => ['body' => $body],
                     ]],
                 ],
             ]],
@@ -123,6 +150,117 @@ test('a status update for an unknown wamid is a no-op', function () {
 
     expect($log->fresh()->processed_at)->not->toBeNull();
     expect(WhatsAppMessage::count())->toBe(0);
+});
+
+test('an inbound message creates a Contact with the sender\'s name', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15559876543', name: 'Jane Doe'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15559876543')->first();
+
+    expect($contact)->not->toBeNull();
+    expect($contact->name)->toBe('Jane Doe');
+    expect($contact->isOptedOut())->toBeFalse();
+});
+
+test('a normal message updates the contact name without touching opt-out status', function () {
+    $account = WhatsAppAccount::factory()->create();
+    Contact::factory()->optedOut()->create([
+        'whatsapp_account_id' => $account->id,
+        'wa_id' => '15559876543',
+        'name' => 'Old Name',
+    ]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, from: '15559876543', name: 'New Name'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15559876543')->first();
+
+    expect($contact->name)->toBe('New Name');
+    expect($contact->isOptedOut())->toBeTrue();
+});
+
+test('opt-out keywords opt a contact out', function (string $body) {
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, body: $body),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15551234567')->first();
+
+    expect($contact->isOptedOut())->toBeTrue();
+    expect($contact->opt_out_source)->toBe('keyword');
+})->with([
+    'STOP',
+    '  stop.  ',
+    'UNSUBSCRIBE',
+    'Opt Out',
+]);
+
+test('a message that merely contains a stop-like word does not opt out', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => inboundMessagePayload($account->phone_number_id, body: 'please stop calling me'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $contact = Contact::query()->where('whatsapp_account_id', $account->id)->where('wa_id', '15551234567')->first();
+
+    expect($contact->isOptedOut())->toBeFalse();
+});
+
+test('an approved template status update updates a pending template', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $template = MessageTemplate::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'name' => 'order_confirmation',
+        'language' => 'en_US',
+        'status' => MessageTemplate::STATUS_PENDING,
+    ]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => templateStatusPayload($account->waba_id, 'order_confirmation', 'en_US', 'APPROVED'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    expect($template->fresh()->status)->toBe('APPROVED');
+});
+
+test('a rejected template status update stores the rejection reason', function () {
+    $account = WhatsAppAccount::factory()->create();
+    $template = MessageTemplate::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'name' => 'order_confirmation',
+        'language' => 'en_US',
+        'status' => MessageTemplate::STATUS_PENDING,
+    ]);
+
+    $log = WhatsAppWebhookLog::factory()->create([
+        'whatsapp_account_id' => $account->id,
+        'payload' => templateStatusPayload($account->waba_id, 'order_confirmation', 'en_US', 'REJECTED', 'Contains promotional content'),
+    ]);
+
+    (new ProcessWhatsAppWebhook($log->id))->handle();
+
+    $template->refresh();
+    expect($template->status)->toBe('REJECTED');
+    expect($template->rejected_reason)->toBe('Contains promotional content');
 });
 
 test('a malformed payload records a processing error', function () {
